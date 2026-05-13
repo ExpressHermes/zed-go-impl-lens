@@ -124,49 +124,46 @@ func handle(msg message) {
 		}
 		_ = json.Unmarshal(msg.Params, &p)
 		log.Printf("    codeLens for uri=%s", p.TextDocument.URI)
+
+		// VS Code-style: use `editor.action.showReferences` with all the
+		// target locations baked into the arguments. The client recognizes
+		// this command and renders a picker locally — no round-trip to the
+		// server. This is how `vtsls` surfaces its "N references" lens in
+		// Zed (per docs/RESEARCH.md §3).
+		//
+		// Arguments shape (VS Code convention):
+		//   [ uri:string, position:Position, locations:Location[] ]
+		fakeLocations := []map[string]any{{
+			"uri": p.TextDocument.URI,
+			"range": map[string]any{
+				"start": map[string]int{"line": 10, "character": 0},
+				"end":   map[string]int{"line": 10, "character": 1},
+			},
+		}}
 		respond(msg.ID, []map[string]any{{
 			"range": map[string]any{
 				"start": map[string]int{"line": 0, "character": 0},
 				"end":   map[string]int{"line": 0, "character": 1},
 			},
 			"command": map[string]any{
-				"title":   "Test Lens",
-				"command": "go-impl-lens.showImplementations",
-				"arguments": []map[string]any{{
-					"file": p.TextDocument.URI,
-					"line": 0,
-					"col":  0,
-				}},
+				"title":   "Test Lens (showReferences)",
+				"command": "editor.action.showReferences",
+				"arguments": []any{
+					p.TextDocument.URI,
+					map[string]int{"line": 0, "character": 0},
+					fakeLocations,
+				},
 			},
 		}})
 
 	case "workspace/executeCommand":
-		log.Printf("    executeCommand params=%s", string(msg.Params))
-		var p struct {
-			Command   string            `json:"command"`
-			Arguments []json.RawMessage `json:"arguments"`
-		}
-		_ = json.Unmarshal(msg.Params, &p)
-
-		fileURI := "file:///tmp/unknown.go"
-		if len(p.Arguments) > 0 {
-			var arg struct {
-				File string `json:"file"`
-			}
-			if err := json.Unmarshal(p.Arguments[0], &arg); err == nil && arg.File != "" {
-				fileURI = arg.File
-			}
-		}
-		// Fake Location[] pointing at line 10 of the same file. The spike
-		// verifies whether Zed reacts to a Location[] return value by
-		// jumping/showing a picker.
-		respond(msg.ID, []map[string]any{{
-			"uri": fileURI,
-			"range": map[string]any{
-				"start": map[string]int{"line": 10, "character": 0},
-				"end":   map[string]int{"line": 10, "character": 1},
-			},
-		}})
+		// Kept as a fallback path / diagnostic. With the
+		// `editor.action.showReferences` lens approach, Zed should handle
+		// the click client-side and never call back here. If we DO see this
+		// hit, something is routing through executeCommand and we should
+		// know about it. Just ack with null.
+		log.Printf("    executeCommand fallback params=%s", string(msg.Params))
+		respond(msg.ID, nil)
 
 	case "shutdown":
 		respond(msg.ID, nil)
