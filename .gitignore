@@ -1,0 +1,15 @@
+# Go
+/lsp/bin/
+*.exe
+*.test
+*.out
+
+# Rust
+/extension/**/target/
+/extension/**/Cargo.lock
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
