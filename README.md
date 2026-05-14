@@ -30,8 +30,6 @@ client-side — no server round-trip.
 - `lsp/` — Go LSP server (Go module, `go test ./...`)
 - `extension/` — Rust Zed extension shell (downloads + launches the binary)
 - `fixtures/` — test Go projects
-- `docs/` — design docs (`PLAN.md`, `CONTEXT.md`, `RESEARCH.md`,
-  `SPIKE-RESULTS.md`, `NEXT-STEPS.md`)
 - `.github/workflows/release.yml` — cross-platform release pipeline
 
 ## Requirements
