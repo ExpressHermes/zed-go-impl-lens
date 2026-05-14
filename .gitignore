@@ -10,6 +10,10 @@
 # Zed dev-install drops a built wasm here. It's a build artifact, not source.
 /extension/extension.wasm
 
+# Internal planning notes — kept locally, never committed/pushed.
+/docs/
+/PROGRESS.md
+
 # Editor / OS
 .DS_Store
 .idea/
