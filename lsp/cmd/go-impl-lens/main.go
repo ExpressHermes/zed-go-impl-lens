@@ -32,10 +32,10 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/example/zed-go-impl-lens/lsp/pkg/cache"
-	"github.com/example/zed-go-impl-lens/lsp/pkg/impls"
-	"github.com/example/zed-go-impl-lens/lsp/pkg/scan"
-	"github.com/example/zed-go-impl-lens/lsp/pkg/workspace"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/cache"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/impls"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/scan"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/workspace"
 )
 
 type message struct {

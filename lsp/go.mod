@@ -1,4 +1,4 @@
-module github.com/example/zed-go-impl-lens/lsp
+module github.com/ExpressHermes/zed-go-impl-lens/lsp
 
 go 1.25.0
 

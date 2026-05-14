@@ -15,10 +15,7 @@ use std::fs;
 
 use zed_extension_api::{self as zed, Result};
 
-// TODO: sweep github.com/example/... → real GitHub user/repo before
-// tagging v0.1.0. The release workflow uploads assets to this repo's
-// Releases, so this string must match.
-const REPO: &str = "example/zed-go-impl-lens";
+const REPO: &str = "ExpressHermes/zed-go-impl-lens";
 const BIN_NAME: &str = "go-impl-lens";
 
 struct GoImplLensExtension {

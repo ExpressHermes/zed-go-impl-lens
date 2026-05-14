@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
-	"github.com/example/zed-go-impl-lens/lsp/pkg/scan"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/scan"
 )
 
 type Location struct {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/zed-go-impl-lens/lsp/pkg/workspace"
+	"github.com/ExpressHermes/zed-go-impl-lens/lsp/pkg/workspace"
 )
 
 func TestFind_BasicValueAndPointerReceivers(t *testing.T) {
