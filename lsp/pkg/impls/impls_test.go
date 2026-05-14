@@ -46,6 +46,56 @@ func TestFind_BasicValueAndPointerReceivers(t *testing.T) {
 	}
 }
 
+func TestFindMethod_ReturnsConcreteMethodLocations(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", "fixtures", "workspace", "basic"))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	w := workspace.New(root)
+	pkgs, err := w.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	res, err := FindMethod(pkgs, "example.test/wsbasic", "Greeter", "Greet")
+	if err != nil {
+		t.Fatalf("FindMethod: %v", err)
+	}
+	if len(res.Locations) != 2 {
+		t.Fatalf("got %d locations, want 2: %+v", len(res.Locations), res.Locations)
+	}
+	// Both concrete Greet methods live in impl.go.
+	for _, loc := range res.Locations {
+		base := filepath.Base(strings.TrimPrefix(loc.URI, "file://"))
+		if base != "impl.go" {
+			t.Errorf("location in unexpected file: %s", base)
+		}
+	}
+	// Ranges must point at distinct lines (the two Greet funcs).
+	if res.Locations[0].Range.Start.Line == res.Locations[1].Range.Start.Line {
+		t.Errorf("both locations on same line — expected distinct method decls")
+	}
+}
+
+func TestFindMethod_MissingMethodReturnsEmpty(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", "fixtures", "workspace", "basic"))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+	w := workspace.New(root)
+	pkgs, err := w.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := FindMethod(pkgs, "example.test/wsbasic", "Greeter", "NoSuchMethod")
+	if err != nil {
+		t.Fatalf("FindMethod: %v", err)
+	}
+	if len(res.Locations) != 0 {
+		t.Errorf("got %d locations, want 0", len(res.Locations))
+	}
+}
+
 func TestFind_InterfaceNotFound(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", "..", "fixtures", "workspace", "basic"))
 	if err != nil {

@@ -18,3 +18,10 @@ type NotAnInterface struct {
 
 // Empty interface.
 type Empty interface{}
+
+// HasEmbed mixes an embedded interface with a method declaration.
+// The scanner should report Bar as a method but not the embedded Reader.
+type HasEmbed interface {
+	Reader
+	Bar() int
+}

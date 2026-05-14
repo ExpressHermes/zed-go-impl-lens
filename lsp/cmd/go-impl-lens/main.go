@@ -82,11 +82,16 @@ type lspCommand struct {
 type codeLensData struct {
 	URI       string `json:"uri"`
 	IfaceName string `json:"ifaceName"`
+	// Method is empty for an interface-level lens; non-empty for a per-method
+	// lens, in which case resolve dispatches to impls.FindMethod instead of
+	// impls.Find.
+	Method string `json:"method,omitempty"`
 }
 
 type implCacheKey struct {
 	URI       string
 	IfaceName string
+	Method    string
 }
 
 // server holds the LSP session state. It's a single instance for the lifetime
@@ -359,6 +364,15 @@ func (s *server) handleCodeLens(w io.Writer, msg message) {
 			},
 			Data: &codeLensData{URI: uri, IfaceName: iface.Name},
 		})
+		for _, m := range iface.Methods {
+			lenses = append(lenses, codeLens{
+				Range: lspRange{
+					Start: position{Line: m.NameRange.Start.Line, Character: m.NameRange.Start.Character},
+					End:   position{Line: m.NameRange.End.Line, Character: m.NameRange.End.Character},
+				},
+				Data: &codeLensData{URI: uri, IfaceName: iface.Name, Method: m.Name},
+			})
+		}
 	}
 	log.Printf("    codeLens: %d unresolved lenses for %s", len(lenses), uri)
 	respond(w, msg.ID, lenses)
@@ -386,7 +400,7 @@ func (s *server) handleCodeLensResolve(w io.Writer, msg message) {
 		return
 	}
 
-	key := implCacheKey{URI: lens.Data.URI, IfaceName: lens.Data.IfaceName}
+	key := implCacheKey{URI: lens.Data.URI, IfaceName: lens.Data.IfaceName, Method: lens.Data.Method}
 	currentVersion := ws.Version()
 	result, hit := s.c.Get(key, currentVersion)
 	if !hit {
@@ -407,9 +421,13 @@ func (s *server) handleCodeLensResolve(w io.Writer, msg message) {
 			respond(w, msg.ID, lens)
 			return
 		}
-		result, err = impls.Find(pkgs, pkgPath, lens.Data.IfaceName)
+		if lens.Data.Method != "" {
+			result, err = impls.FindMethod(pkgs, pkgPath, lens.Data.IfaceName, lens.Data.Method)
+		} else {
+			result, err = impls.Find(pkgs, pkgPath, lens.Data.IfaceName)
+		}
 		if err != nil {
-			log.Printf("    resolve: impls.Find: %v", err)
+			log.Printf("    resolve: impls lookup: %v", err)
 			lens.Command = &lspCommand{Title: "lookup failed", Command: ""}
 			respond(w, msg.ID, lens)
 			return

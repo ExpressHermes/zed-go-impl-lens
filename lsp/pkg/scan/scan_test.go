@@ -30,7 +30,7 @@ func TestFile_Basic(t *testing.T) {
 		t.Fatalf("File: %v", err)
 	}
 
-	wantNames := []string{"Reader", "Writer", "Empty"}
+	wantNames := []string{"Reader", "Writer", "Empty", "HasEmbed"}
 	if len(got) != len(wantNames) {
 		t.Fatalf("got %d interfaces, want %d: %+v", len(got), len(wantNames), got)
 	}
@@ -38,6 +38,41 @@ func TestFile_Basic(t *testing.T) {
 		if got[i].Name != w {
 			t.Errorf("interface[%d]: name=%q want %q", i, got[i].Name, w)
 		}
+	}
+
+	// Reader has one method, Read, at line 5 col 2 ("\tRead(...)" — tab is col 1).
+	reader := got[0]
+	if len(reader.Methods) != 1 {
+		t.Fatalf("Reader: got %d methods, want 1: %+v", len(reader.Methods), reader.Methods)
+	}
+	if reader.Methods[0].Name != "Read" {
+		t.Errorf("Reader.Methods[0].Name = %q, want Read", reader.Methods[0].Name)
+	}
+	if reader.Methods[0].NameRange.Start.Line != 4 {
+		t.Errorf("Reader.Methods[0] line = %d, want 4", reader.Methods[0].NameRange.Start.Line)
+	}
+
+	// Writer has two methods, Write and Close.
+	writer := got[1]
+	wantMethods := []string{"Write", "Close"}
+	if len(writer.Methods) != len(wantMethods) {
+		t.Fatalf("Writer: got %d methods, want %d: %+v", len(writer.Methods), len(wantMethods), writer.Methods)
+	}
+	for i, w := range wantMethods {
+		if writer.Methods[i].Name != w {
+			t.Errorf("Writer.Methods[%d].Name = %q, want %q", i, writer.Methods[i].Name, w)
+		}
+	}
+
+	// Empty has no methods.
+	if len(got[2].Methods) != 0 {
+		t.Errorf("Empty: got %d methods, want 0", len(got[2].Methods))
+	}
+
+	// HasEmbed: only Bar should be reported, not the embedded Reader.
+	embed := got[3]
+	if len(embed.Methods) != 1 || embed.Methods[0].Name != "Bar" {
+		t.Errorf("HasEmbed methods = %+v, want exactly [Bar]", embed.Methods)
 	}
 
 	// Reader is declared on line 4 ("type Reader interface {"). LSP is 0-indexed,

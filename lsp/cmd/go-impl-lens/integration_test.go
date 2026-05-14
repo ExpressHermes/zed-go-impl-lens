@@ -188,8 +188,9 @@ func TestE2E_InitializeCodeLensResolve(t *testing.T) {
 	if !ok {
 		t.Fatalf("codeLens: result not array: %+v", resp)
 	}
-	if len(lenses) != 1 {
-		t.Fatalf("codeLens: got %d lenses, want 1: %+v", len(lenses), lenses)
+	// Greeter has 1 method, so expect 2 lenses: interface-level + method-level.
+	if len(lenses) != 2 {
+		t.Fatalf("codeLens: got %d lenses, want 2 (iface + 1 method): %+v", len(lenses), lenses)
 	}
 	lens := lenses[0].(map[string]any)
 	if _, hasCmd := lens["command"]; hasCmd {
@@ -201,6 +202,17 @@ func TestE2E_InitializeCodeLensResolve(t *testing.T) {
 	}
 	if data["ifaceName"] != "Greeter" {
 		t.Errorf("ifaceName=%v, want Greeter", data["ifaceName"])
+	}
+	if m, _ := data["method"].(string); m != "" {
+		t.Errorf("interface-level lens has method=%q, want empty", m)
+	}
+	methodLens := lenses[1].(map[string]any)
+	methodData, ok := methodLens["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("method lens missing data: %+v", methodLens)
+	}
+	if methodData["method"] != "Greet" {
+		t.Errorf("method-level lens method=%v, want Greet", methodData["method"])
 	}
 
 	// codeLens/resolve
@@ -233,8 +245,37 @@ func TestE2E_InitializeCodeLensResolve(t *testing.T) {
 		t.Errorf("locations len=%d, want 2 (EnglishGreeter + LoudGreeter)", len(locs))
 	}
 
+	// codeLens/resolve for the method-level lens
+	c.send(4, "codeLens/resolve", methodLens)
+	resp = c.recv()
+	resolvedMethod, ok := resp["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("method resolve: result not object: %+v", resp)
+	}
+	mcmd, ok := resolvedMethod["command"].(map[string]any)
+	if !ok {
+		t.Fatalf("method resolve: no command: %+v", resolvedMethod)
+	}
+	if mcmd["command"] != "editor.action.showReferences" {
+		t.Errorf("method command=%v, want editor.action.showReferences", mcmd["command"])
+	}
+	if mt, _ := mcmd["title"].(string); mt != "2 implementations" {
+		t.Errorf("method title=%q, want \"2 implementations\"", mt)
+	}
+	margs, _ := mcmd["arguments"].([]any)
+	if len(margs) != 3 {
+		t.Fatalf("method arguments len=%d, want 3", len(margs))
+	}
+	mlocs, ok := margs[2].([]any)
+	if !ok {
+		t.Fatalf("method arguments[2] not array: %T", margs[2])
+	}
+	if len(mlocs) != 2 {
+		t.Errorf("method locations len=%d, want 2 (EnglishGreeter.Greet + LoudGreeter.Greet)", len(mlocs))
+	}
+
 	// shutdown / exit
-	c.send(4, "shutdown", nil)
+	c.send(5, "shutdown", nil)
 	c.recv()
 	c.send(nil, "exit", nil)
 }

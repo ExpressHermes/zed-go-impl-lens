@@ -23,10 +23,18 @@ type Range struct {
 	Start, End Position
 }
 
+// Method is a single method declared directly inside an interface body.
+// Embedded interfaces are not reported as methods.
+type Method struct {
+	Name      string
+	NameRange Range
+}
+
 // Interface describes one interface type declaration found in a file.
 type Interface struct {
 	Name      string
 	NameRange Range
+	Methods   []Method
 }
 
 // File parses src as a Go source file (filename is used only for error
@@ -50,16 +58,36 @@ func File(filename string, src []byte) ([]Interface, error) {
 			if !ok {
 				continue
 			}
-			if _, ok := ts.Type.(*ast.InterfaceType); !ok {
+			it, ok := ts.Type.(*ast.InterfaceType)
+			if !ok {
 				continue
 			}
 			out = append(out, Interface{
 				Name:      ts.Name.Name,
 				NameRange: identRange(fset, ts.Name),
+				Methods:   methods(fset, it),
 			})
 		}
 	}
 	return out, nil
+}
+
+func methods(fset *token.FileSet, it *ast.InterfaceType) []Method {
+	if it.Methods == nil {
+		return nil
+	}
+	var out []Method
+	for _, field := range it.Methods.List {
+		// Embedded interfaces have nil Names; method declarations always
+		// carry a single name in field.Names.
+		for _, n := range field.Names {
+			out = append(out, Method{
+				Name:      n.Name,
+				NameRange: identRange(fset, n),
+			})
+		}
+	}
+	return out
 }
 
 func identRange(fset *token.FileSet, id *ast.Ident) Range {
