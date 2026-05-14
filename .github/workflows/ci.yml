@@ -1,0 +1,30 @@
+# Runs Go unit + integration tests + vet on every push and PR. Independent
+# of the release workflow so test failures fail fast without waiting on a
+# tag push.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: go test + vet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: lsp/go.mod
+          cache-dependency-path: lsp/go.sum
+
+      - name: go vet
+        working-directory: lsp
+        run: go vet ./...
+
+      - name: go test
+        working-directory: lsp
+        run: go test -race ./...

@@ -6,7 +6,6 @@
 
 # Rust
 /extension/**/target/
-/extension/**/Cargo.lock
 
 # Zed dev-install drops a built wasm here. It's a build artifact, not source.
 /extension/extension.wasm
