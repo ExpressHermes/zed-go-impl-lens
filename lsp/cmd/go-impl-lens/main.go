@@ -1,23 +1,41 @@
-// Command go-impl-lens is a minimal LSP server used for the v0 feasibility
-// spike. It advertises a code lens provider and a single executeCommand, and
-// returns a hard-coded "Test Lens" for every file opened. Its purpose is to
-// verify the secondary-LSP-emits-code-lens-into-Zed loop end-to-end before any
-// real implementation logic is written.
+// Command go-impl-lens is an LSP server that emits "N implementations" code
+// lenses above Go interface declarations. It runs alongside gopls in Zed —
+// gopls handles every other Go LSP feature, we only contribute code lenses.
 //
-// Real v1 logic (AST scan, type analysis, caching) lives elsewhere; this
-// binary is intentionally tiny and hand-rolls the JSON-RPC framing so the
-// spike has no moving parts beyond stdlib.
+// Architecture:
+//   - textDocument/codeLens does a cheap AST-only scan (pkg/scan) and emits
+//     one unresolved lens per interface, with `data` carrying the URI and
+//     interface name.
+//   - codeLens/resolve lazily loads the user's module via go/packages
+//     (pkg/workspace), runs types.Implements (pkg/impls), caches the result
+//     (pkg/cache), and returns a resolved lens whose command is
+//     `editor.action.showReferences` with the locations baked into the args.
+//     Zed handles the click client-side — no server round-trip on click.
+//   - workspace/didChangeWatchedFiles invalidates the workspace cache so the
+//     next resolve sees fresh package data.
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/packages"
+
+	"github.com/example/zed-go-impl-lens/lsp/pkg/cache"
+	"github.com/example/zed-go-impl-lens/lsp/pkg/impls"
+	"github.com/example/zed-go-impl-lens/lsp/pkg/scan"
+	"github.com/example/zed-go-impl-lens/lsp/pkg/workspace"
 )
 
 type message struct {
@@ -32,6 +50,95 @@ type message struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+type position struct {
+	Line      int `json:"line"`
+	Character int `json:"character"`
+}
+
+type lspRange struct {
+	Start position `json:"start"`
+	End   position `json:"end"`
+}
+
+type location struct {
+	URI   string   `json:"uri"`
+	Range lspRange `json:"range"`
+}
+
+type codeLens struct {
+	Range   lspRange       `json:"range"`
+	Command *lspCommand    `json:"command,omitempty"`
+	Data    *codeLensData  `json:"data,omitempty"`
+}
+
+type lspCommand struct {
+	Title     string `json:"title"`
+	Command   string `json:"command"`
+	Arguments []any  `json:"arguments,omitempty"`
+}
+
+type codeLensData struct {
+	URI       string `json:"uri"`
+	IfaceName string `json:"ifaceName"`
+}
+
+type implCacheKey struct {
+	URI       string
+	IfaceName string
+}
+
+// server holds the LSP session state. It's a single instance for the lifetime
+// of the process — Zed launches one binary per workspace.
+type server struct {
+	mu   sync.Mutex
+	root string
+	ws   *workspace.Workspace
+	c    *cache.Cache[implCacheKey, *impls.Result]
+	docs map[string][]byte // uri -> latest content from didOpen/didChange
+}
+
+func newServer() *server {
+	return &server{
+		c:    cache.New[implCacheKey, *impls.Result](),
+		docs: make(map[string][]byte),
+	}
+}
+
+func (s *server) setRoot(root string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if root == "" || s.ws != nil {
+		return
+	}
+	s.root = root
+	s.ws = workspace.New(root)
+}
+
+func (s *server) workspace() *workspace.Workspace {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ws
+}
+
+func (s *server) putDoc(uri string, text []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.docs[uri] = text
+}
+
+func (s *server) getDoc(uri string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.docs[uri]
+	return b, ok
+}
+
+func (s *server) dropDoc(uri string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.docs, uri)
 }
 
 func readMessage(r *bufio.Reader) ([]byte, error) {
@@ -71,9 +178,11 @@ func writeMessage(w io.Writer, body []byte) error {
 func main() {
 	log.SetOutput(os.Stderr)
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
-	log.Println("go-impl-lens v0-spike: starting")
+	log.Println("go-impl-lens: starting")
 
+	srv := newServer()
 	in := bufio.NewReader(os.Stdin)
+	out := bufio.NewWriter(os.Stdout)
 	for {
 		body, err := readMessage(in)
 		if err != nil {
@@ -90,98 +199,288 @@ func main() {
 			continue
 		}
 		log.Printf(">>> method=%q id=%s", msg.Method, string(msg.ID))
-		handle(msg)
+		srv.handle(out, msg)
+		_ = out.Flush()
 	}
 }
 
-func handle(msg message) {
+func (s *server) handle(w io.Writer, msg message) {
 	switch msg.Method {
 	case "initialize":
-		respond(msg.ID, map[string]any{
-			"capabilities": map[string]any{
-				"codeLensProvider": map[string]any{
-					"resolveProvider": false,
-				},
-				"executeCommandProvider": map[string]any{
-					"commands": []string{"go-impl-lens.showImplementations"},
-				},
-			},
-			"serverInfo": map[string]string{
-				"name":    "go-impl-lens",
-				"version": "0.0.1-v0-spike",
-			},
-		})
+		s.handleInitialize(w, msg)
 
-	case "initialized", "textDocument/didOpen", "textDocument/didChange",
-		"textDocument/didClose", "textDocument/didSave", "$/cancelRequest":
-		// Notifications we don't act on. No response.
+	case "initialized", "$/cancelRequest":
+		// no-op notifications
 
-	case "textDocument/codeLens":
+	case "textDocument/didOpen":
+		var p struct {
+			TextDocument struct {
+				URI  string `json:"uri"`
+				Text string `json:"text"`
+			} `json:"textDocument"`
+		}
+		_ = json.Unmarshal(msg.Params, &p)
+		s.putDoc(p.TextDocument.URI, []byte(p.TextDocument.Text))
+
+	case "textDocument/didChange":
+		var p struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+			ContentChanges []struct {
+				Text string `json:"text"`
+			} `json:"contentChanges"`
+		}
+		if err := json.Unmarshal(msg.Params, &p); err == nil && len(p.ContentChanges) > 0 {
+			// We don't advertise incremental sync, so the client should send
+			// full document text in a single change event.
+			last := p.ContentChanges[len(p.ContentChanges)-1].Text
+			s.putDoc(p.TextDocument.URI, []byte(last))
+		}
+
+	case "textDocument/didClose":
 		var p struct {
 			TextDocument struct {
 				URI string `json:"uri"`
 			} `json:"textDocument"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
-		log.Printf("    codeLens for uri=%s", p.TextDocument.URI)
+		s.dropDoc(p.TextDocument.URI)
 
-		// VS Code-style: use `editor.action.showReferences` with all the
-		// target locations baked into the arguments. The client recognizes
-		// this command and renders a picker locally — no round-trip to the
-		// server. This is how `vtsls` surfaces its "N references" lens in
-		// Zed (per docs/RESEARCH.md §3).
-		//
-		// Arguments shape (VS Code convention):
-		//   [ uri:string, position:Position, locations:Location[] ]
-		fakeLocations := []map[string]any{{
-			"uri": p.TextDocument.URI,
-			"range": map[string]any{
-				"start": map[string]int{"line": 10, "character": 0},
-				"end":   map[string]int{"line": 10, "character": 1},
-			},
-		}}
-		respond(msg.ID, []map[string]any{{
-			"range": map[string]any{
-				"start": map[string]int{"line": 0, "character": 0},
-				"end":   map[string]int{"line": 0, "character": 1},
-			},
-			"command": map[string]any{
-				"title":   "Test Lens (showReferences)",
-				"command": "editor.action.showReferences",
-				"arguments": []any{
-					p.TextDocument.URI,
-					map[string]int{"line": 0, "character": 0},
-					fakeLocations,
-				},
-			},
-		}})
+	case "textDocument/didSave":
+		// Saved files may have moved interfaces around — invalidate so a
+		// fresh codeLens/resolve re-runs type analysis. Cheap: just bumps
+		// a counter.
+		if ws := s.workspace(); ws != nil {
+			ws.Invalidate()
+		}
 
-	case "workspace/executeCommand":
-		// Kept as a fallback path / diagnostic. With the
-		// `editor.action.showReferences` lens approach, Zed should handle
-		// the click client-side and never call back here. If we DO see this
-		// hit, something is routing through executeCommand and we should
-		// know about it. Just ack with null.
-		log.Printf("    executeCommand fallback params=%s", string(msg.Params))
-		respond(msg.ID, nil)
+	case "workspace/didChangeWatchedFiles":
+		if ws := s.workspace(); ws != nil {
+			ws.Invalidate()
+		}
+
+	case "textDocument/codeLens":
+		s.handleCodeLens(w, msg)
+
+	case "codeLens/resolve":
+		s.handleCodeLensResolve(w, msg)
 
 	case "shutdown":
-		respond(msg.ID, nil)
+		respond(w, msg.ID, nil)
 
 	case "exit":
 		log.Println("exit received, goodbye")
 		os.Exit(0)
 
 	default:
-		// Unknown request → method-not-found per JSON-RPC. Unknown
-		// notifications (no id) are silently ignored.
 		if len(msg.ID) > 0 {
-			respondError(msg.ID, -32601, "method not found: "+msg.Method)
+			respondError(w, msg.ID, -32601, "method not found: "+msg.Method)
 		}
 	}
 }
 
-func respond(id json.RawMessage, result any) {
+func (s *server) handleInitialize(w io.Writer, msg message) {
+	var p struct {
+		RootURI          string `json:"rootUri"`
+		RootPath         string `json:"rootPath"`
+		WorkspaceFolders []struct {
+			URI string `json:"uri"`
+		} `json:"workspaceFolders"`
+	}
+	_ = json.Unmarshal(msg.Params, &p)
+
+	root := ""
+	switch {
+	case len(p.WorkspaceFolders) > 0:
+		root = uriToPath(p.WorkspaceFolders[0].URI)
+	case p.RootURI != "":
+		root = uriToPath(p.RootURI)
+	case p.RootPath != "":
+		root = p.RootPath
+	}
+	if root != "" {
+		log.Printf("    workspace root: %s", root)
+		s.setRoot(root)
+	} else {
+		log.Println("    no workspace root in initialize params")
+	}
+
+	respond(w, msg.ID, map[string]any{
+		"capabilities": map[string]any{
+			"textDocumentSync": 1, // full sync
+			"codeLensProvider": map[string]any{
+				"resolveProvider": true,
+			},
+		},
+		"serverInfo": map[string]string{
+			"name":    "go-impl-lens",
+			"version": "0.1.0",
+		},
+	})
+}
+
+func (s *server) handleCodeLens(w io.Writer, msg message) {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+	}
+	_ = json.Unmarshal(msg.Params, &p)
+	uri := p.TextDocument.URI
+
+	src, ok := s.getDoc(uri)
+	if !ok {
+		// Fall back to reading from disk for files the client never sent a
+		// didOpen for (e.g. quick peek scenarios).
+		path := uriToPath(uri)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			log.Printf("    codeLens: no doc cached, disk read failed: %v", err)
+			respond(w, msg.ID, []codeLens{})
+			return
+		}
+		src = b
+	}
+
+	ifaces, err := scan.File(uriToPath(uri), src)
+	if err != nil {
+		log.Printf("    codeLens: scan error (returning empty): %v", err)
+		respond(w, msg.ID, []codeLens{})
+		return
+	}
+
+	lenses := make([]codeLens, 0, len(ifaces))
+	for _, iface := range ifaces {
+		lenses = append(lenses, codeLens{
+			Range: lspRange{
+				Start: position{Line: iface.NameRange.Start.Line, Character: iface.NameRange.Start.Character},
+				End:   position{Line: iface.NameRange.End.Line, Character: iface.NameRange.End.Character},
+			},
+			Data: &codeLensData{URI: uri, IfaceName: iface.Name},
+		})
+	}
+	log.Printf("    codeLens: %d unresolved lenses for %s", len(lenses), uri)
+	respond(w, msg.ID, lenses)
+}
+
+func (s *server) handleCodeLensResolve(w io.Writer, msg message) {
+	var lens codeLens
+	if err := json.Unmarshal(msg.Params, &lens); err != nil {
+		log.Printf("    resolve: bad params: %v", err)
+		respondError(w, msg.ID, -32602, "invalid lens params")
+		return
+	}
+	if lens.Data == nil {
+		log.Println("    resolve: missing data")
+		respondError(w, msg.ID, -32602, "lens missing data")
+		return
+	}
+	ws := s.workspace()
+	if ws == nil {
+		log.Println("    resolve: no workspace root configured")
+		// Still return the lens with a passive title so the editor isn't
+		// stuck waiting; just no clickable command.
+		lens.Command = &lspCommand{Title: "no workspace", Command: ""}
+		respond(w, msg.ID, lens)
+		return
+	}
+
+	key := implCacheKey{URI: lens.Data.URI, IfaceName: lens.Data.IfaceName}
+	currentVersion := ws.Version()
+	result, hit := s.c.Get(key, currentVersion)
+	if !hit {
+		pkgs, err := ws.Load(context.Background())
+		if err != nil {
+			log.Printf("    resolve: workspace.Load: %v", err)
+			lens.Command = &lspCommand{Title: "load error", Command: ""}
+			respond(w, msg.ID, lens)
+			return
+		}
+		// Re-read currentVersion after Load — it bumped if a reload happened.
+		currentVersion = ws.Version()
+		filePath := uriToPath(lens.Data.URI)
+		pkgPath, ok := pkgPathContaining(pkgs, filePath)
+		if !ok {
+			log.Printf("    resolve: file %s not in any loaded package", filePath)
+			lens.Command = &lspCommand{Title: "package not loaded", Command: ""}
+			respond(w, msg.ID, lens)
+			return
+		}
+		result, err = impls.Find(pkgs, pkgPath, lens.Data.IfaceName)
+		if err != nil {
+			log.Printf("    resolve: impls.Find: %v", err)
+			lens.Command = &lspCommand{Title: "lookup failed", Command: ""}
+			respond(w, msg.ID, lens)
+			return
+		}
+		s.c.Put(key, currentVersion, result)
+	}
+
+	title := implTitle(len(result.Locations))
+	args := []any{
+		lens.Data.URI,
+		lens.Range.Start,
+		implsToLocations(result.Locations),
+	}
+	lens.Command = &lspCommand{
+		Title:     title,
+		Command:   "editor.action.showReferences",
+		Arguments: args,
+	}
+	respond(w, msg.ID, lens)
+}
+
+func implTitle(n int) string {
+	switch n {
+	case 0:
+		return "no implementations"
+	case 1:
+		return "1 implementation"
+	default:
+		return fmt.Sprintf("%d implementations", n)
+	}
+}
+
+func implsToLocations(ls []impls.Location) []location {
+	out := make([]location, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, location{
+			URI: l.URI,
+			Range: lspRange{
+				Start: position{Line: l.Range.Start.Line, Character: l.Range.Start.Character},
+				End:   position{Line: l.Range.End.Line, Character: l.Range.End.Character},
+			},
+		})
+	}
+	return out
+}
+
+// pkgPathContaining returns the import path of the package whose source files
+// include filePath. Matches against CompiledGoFiles which includes generated
+// files; that's fine since user-authored files are always in there too.
+func pkgPathContaining(pkgs []*packages.Package, filePath string) (string, bool) {
+	abs, err := filepath.Abs(filePath)
+	if err != nil {
+		abs = filePath
+	}
+	for _, p := range pkgs {
+		if slices.Contains(p.GoFiles, abs) || slices.Contains(p.CompiledGoFiles, abs) {
+			return p.PkgPath, true
+		}
+	}
+	return "", false
+}
+
+func uriToPath(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" {
+		return uri
+	}
+	return u.Path
+}
+
+func respond(w io.Writer, id json.RawMessage, result any) {
 	if len(id) == 0 {
 		return
 	}
@@ -198,12 +497,12 @@ func respond(id json.RawMessage, result any) {
 		return
 	}
 	log.Printf("<<< id=%s bytes=%d", string(id), len(body))
-	if err := writeMessage(os.Stdout, body); err != nil {
+	if err := writeMessage(w, body); err != nil {
 		log.Printf("write error: %v", err)
 	}
 }
 
-func respondError(id json.RawMessage, code int, msgText string) {
+func respondError(w io.Writer, id json.RawMessage, code int, msgText string) {
 	out := message{
 		JSONRPC: "2.0",
 		ID:      id,
@@ -211,5 +510,5 @@ func respondError(id json.RawMessage, code int, msgText string) {
 	}
 	body, _ := json.Marshal(out)
 	log.Printf("<<< id=%s error=%q", string(id), msgText)
-	_ = writeMessage(os.Stdout, body)
+	_ = writeMessage(w, body)
 }
