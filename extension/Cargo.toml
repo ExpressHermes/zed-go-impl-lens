@@ -1,6 +1,6 @@
 [package]
 name = "zed-go-impl-lens"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 publish = false
 
@@ -9,4 +9,4 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-zed_extension_api = "0.1.0"
+zed_extension_api = "0.7"

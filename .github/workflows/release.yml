@@ -1,0 +1,84 @@
+# Builds the go-impl-lens LSP binary for every supported platform on a
+# version tag push, computes SHA256 checksums, and uploads everything to
+# the matching GitHub Release.
+#
+# Asset naming (consumed by extension/src/lib.rs):
+#   go-impl-lens-<os>-<arch>          (linux, darwin)
+#   go-impl-lens-<os>-<arch>.exe      (windows)
+#   <asset-name>.sha256               (one per asset)
+#
+# Triggered by tags matching v*.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target.os }}-${{ matrix.target.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { os: linux,   arch: amd64, goos: linux,   goarch: amd64, ext: "" }
+          - { os: linux,   arch: arm64, goos: linux,   goarch: arm64, ext: "" }
+          - { os: darwin,  arch: amd64, goos: darwin,  goarch: amd64, ext: "" }
+          - { os: darwin,  arch: arm64, goos: darwin,  goarch: arm64, ext: "" }
+          - { os: windows, arch: amd64, goos: windows, goarch: amd64, ext: ".exe" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: lsp/go.mod
+          cache-dependency-path: lsp/go.sum
+
+      - name: build
+        working-directory: lsp
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+        run: |
+          out="go-impl-lens-${{ matrix.target.os }}-${{ matrix.target.arch }}${{ matrix.target.ext }}"
+          go build -trimpath -ldflags "-s -w" -o "../$out" ./cmd/go-impl-lens
+          echo "ARTIFACT=$out" >> "$GITHUB_ENV"
+
+      - name: checksum
+        run: |
+          sha256sum "$ARTIFACT" > "${ARTIFACT}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: |
+            ${{ env.ARTIFACT }}
+            ${{ env.ARTIFACT }}.sha256
+          retention-days: 1
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: list assets
+        run: ls -la artifacts
+
+      - name: create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

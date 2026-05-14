@@ -1,7 +1,7 @@
 id = "go-impl-lens"
 name = "Go Implementations Code Lens"
 description = "Click-to-jump implementations lens on Go interfaces"
-version = "0.0.1"
+version = "0.1.0"
 schema_version = 1
 authors = ["Shivam Yadav"]
 repository = "https://github.com/example/zed-go-impl-lens"
