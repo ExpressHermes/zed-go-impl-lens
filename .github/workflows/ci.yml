@@ -1,13 +1,12 @@
-# Runs Go unit + integration tests + vet on every push and PR. Independent
-# of the release workflow so test failures fail fast without waiting on a
-# tag push.
-
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -28,3 +27,12 @@ jobs:
       - name: go test
         working-directory: lsp
         run: go test -race ./...
+
+  extension:
+    name: build Zed extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: rustup target add wasm32-wasip2
+      - run: bash extension/build.sh --locked
